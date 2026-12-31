@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from .agent import DermatologyEducationAgent
+from .dashboard import DASHBOARD_HTML
 from .config import ConfigurationError, Settings
 from .errors import ProviderNotConfigured, ProviderTimeout, ProviderUnavailable
 from .multiagent.contracts import (
@@ -122,6 +123,9 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
         do_OPTIONS = _method_not_allowed
 
         def do_GET(self) -> None:
+            if self.path in {"/", "/dashboard"}:
+                self._send_html(DASHBOARD_HTML)
+                return
             if self.path == "/health":
                 self._send_json(
                     HTTPStatus.OK,
@@ -164,8 +168,91 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                     },
                 )
                 return
+            parsed = urlsplit(self.path)
+            if parsed.path == "/v2/approvals":
+                if not self._is_authorized(settings.approval_api_key):
+                    self._unauthorized()
+                    return
+                limit = self._limit_param(parsed.query)
+                if limit is None:
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"items": store.list_pending_approvals(limit=limit)},
+                )
+                return
             if not self._is_authorized(settings.service_api_key):
                 self._unauthorized()
+                return
+            if parsed.path == "/v2/dashboard/status":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "status": "ok",
+                        "model_configured": provider is not None,
+                        "counts": store.dashboard_counts(),
+                        "agents": sorted(orchestrator.agents),
+                        "tools": [
+                            {
+                                "name": tool.name,
+                                "requires_approval": tool.requires_approval,
+                                "allowed_agents": sorted(tool.allowed_agents),
+                            }
+                            for tool in orchestrator.tools.definitions()
+                        ],
+                        "qa": {
+                            "status": "not_run_in_service",
+                            "note": (
+                                "QA/test runs are approval-gated tools "
+                                "(qa.run_tests, qa.compile); the dashboard "
+                                "does not execute tests."
+                            ),
+                        },
+                    },
+                )
+                return
+            if parsed.path == "/v2/tasks":
+                limit = self._limit_param(parsed.query)
+                if limit is None:
+                    return
+                project_values = parse_qs(parsed.query).get("project_id")
+                try:
+                    project_id = (
+                        validate_project_id(project_values[0])
+                        if project_values
+                        else None
+                    )
+                except ValueError:
+                    self._error(
+                        HTTPStatus.BAD_REQUEST, "invalid_project", "Invalid project_id"
+                    )
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"items": store.list_tasks(limit=limit, project_id=project_id)},
+                )
+                return
+            if parsed.path == "/v2/memory/metadata":
+                limit = self._limit_param(parsed.query)
+                if limit is None:
+                    return
+                try:
+                    project_id = validate_project_id(
+                        parse_qs(parsed.query).get("project_id", ["default"])[0]
+                    )
+                except ValueError:
+                    self._error(
+                        HTTPStatus.BAD_REQUEST, "invalid_project", "Invalid project_id"
+                    )
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "items": store.list_memory_metadata(
+                            project_id, limit=limit
+                        )
+                    },
+                )
                 return
             task_match = TASK_ID_PATTERN.fullmatch(self.path)
             if task_match:
@@ -176,7 +263,6 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                     return
                 self._send_json(HTTPStatus.OK, _snapshot_payload(snapshot))
                 return
-            parsed = urlsplit(self.path)
             if parsed.path == "/v2/memory":
                 try:
                     project_id = validate_project_id(
@@ -577,6 +663,44 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                 else HTTPStatus.CREATED
             )
             self._send_json(status, _snapshot_payload(snapshot))
+
+
+        def _limit_param(self, query: str) -> int | None:
+            raw = parse_qs(query).get("limit", ["50"])[0]
+            try:
+                limit = int(raw)
+            except ValueError:
+                limit = 0
+            if not 1 <= limit <= 100:
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_limit",
+                    "limit must be an integer between 1 and 100",
+                )
+                return None
+            return limit
+
+        def _send_html(self, html: str) -> None:
+            encoded = html.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; script-src 'unsafe-inline'; "
+                "style-src 'unsafe-inline'; connect-src 'self'; "
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            )
+            self.send_header(
+                "Permissions-Policy",
+                "camera=(), microphone=(), geolocation=()",
+            )
+            self.end_headers()
+            self.wfile.write(encoded)
 
         def _error(
             self,

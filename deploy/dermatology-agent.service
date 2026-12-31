@@ -1,0 +1,33 @@
+# Example systemd unit (Phase 6). Adjust paths/user, install to
+# /etc/systemd/system/dermatology-agent.service, keep secrets in the
+# EnvironmentFile (mode 0600, owned by root), then:
+#   systemctl daemon-reload && systemctl enable --now dermatology-agent
+[Unit]
+Description=Dermatology education multi-agent service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dermagent
+Group=dermagent
+WorkingDirectory=/opt/dermatology-ai-agent
+Environment=PYTHONPATH=/opt/dermatology-ai-agent/src
+Environment=DERMATOLOGY_AGENT_HOST=127.0.0.1
+Environment=DERMATOLOGY_AGENT_PORT=8000
+Environment=DERMATOLOGY_AGENT_MEMORY_PATH=/var/lib/dermatology-agent/project-memory.sqlite3
+Environment=DERMATOLOGY_AGENT_WORKSPACE_PATH=/var/lib/dermatology-agent/workspace
+EnvironmentFile=/etc/dermatology-agent/agent.env
+ExecStart=/usr/bin/python3 -m dermatology_agent
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/dermatology-agent
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
