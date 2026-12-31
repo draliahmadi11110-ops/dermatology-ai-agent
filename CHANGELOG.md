@@ -1,5 +1,13 @@
 # Changelog — تاریخچهٔ تغییرات
 
+## 1.2.0 — 2026-12-31
+
+World-standards hardening: dashboard accessibility (skip link, focus,
+aria-live, 44px targets, reduced motion), SECURITY/PRIVACY/CONTRIBUTING,
+accessibility statement, SBOM note, Dependabot + CODEOWNERS, gap roadmap.
+Online API: rate limiting, request IDs, structured error codes, health
+endpoint, input limits.
+
 ## 1.1.0 — 2026-12-31
 
 ### Phase 8 — Mobile app (PWA)

@@ -45,15 +45,21 @@ code{font-family:ui-monospace,monospace;font-size:.82rem;overflow-wrap:anywhere}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:rgba(127,127,127,.12);padding:.5rem;border-radius:8px;font-size:.8rem}
 #message{min-height:1.2rem;font-size:.92rem}.err{color:var(--warn)}
 @media (max-width:640px){header h1{font-size:1.05rem}button{width:100%;margin:.35rem 0 0}}
+button,input,select,textarea{min-height:44px}
+:focus-visible{outline:3px solid #f2b705;outline-offset:2px}
+.skip{position:absolute;inset-inline-start:1rem;top:-4rem;background:#fff;color:#0f2a43;padding:.6rem 1rem;border-radius:8px;z-index:10}
+.skip:focus{top:1rem}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
 <body>
+<a class="skip" href="#main">رفتن به محتوای اصلی</a>
 <header>
 <div><h1 id="t-title"></h1><p id="t-subtitle"></p></div>
 <span><button id="install" type="button" hidden></button>
 <button id="lang-toggle" class="secondary" type="button"></button></span>
 </header>
-<main>
+<main id="main" tabindex="-1">
 <section class="card">
 <h2 id="t-connect"></h2>
 <label for="service-key" id="t-service-key"></label>
@@ -64,7 +70,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:rgba(127,127,127,.12)
 <input id="project-id" type="text" value="default" autocomplete="off" dir="ltr">
 <button id="load" type="button"></button>
 <button id="forget" class="secondary" type="button"></button>
-<p id="message" role="status"></p>
+<p id="message" role="status" aria-live="polite"></p>
 <p class="muted" id="t-key-note"></p>
 <p class="muted" id="t-ios-note"></p>
 </section>
