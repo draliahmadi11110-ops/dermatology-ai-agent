@@ -32,6 +32,7 @@ from .contracts import (
 from .memory import ProjectStore
 from .privacy import PrivacyViolation, validate_project_id, validate_project_text
 from .tools import ToolRegistry, register_project_tools
+from .work_tools import register_work_tools
 
 
 class MultiAgentOrchestrator:
@@ -43,6 +44,8 @@ class MultiAgentOrchestrator:
         provider: ChatCompletionsProvider | None,
         store: ProjectStore,
         workspace: str,
+        github_token: str | None = None,
+        research_allowed_hosts: tuple[str, ...] = (),
     ) -> None:
         self.store = store
         from pathlib import Path
@@ -62,6 +65,12 @@ class MultiAgentOrchestrator:
         }
         self.tools = ToolRegistry(store)
         register_project_tools(self.tools, store=store, workspace=workspace)
+        register_work_tools(
+            self.tools,
+            workspace=workspace,
+            github_token=github_token,
+            research_allowed_hosts=research_allowed_hosts,
+        )
 
     def create_task(
         self,
