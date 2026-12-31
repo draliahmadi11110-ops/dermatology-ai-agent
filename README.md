@@ -112,6 +112,21 @@ Optional environment settings: `DERMATOLOGY_AGENT_GITHUB_TOKEN` (approved
 GitHub writes only) and `DERMATOLOGY_AGENT_RESEARCH_ALLOWED_HOSTS`.
 
 
+
+## Phase 5 complete agent
+
+Phase 5 completes the Phase 4 limits: multi-page Dari PDF with embedded
+Noto Naskh Arabic (SIL OFL 1.1) and RTL shaping, structured PubMed /
+Crossref / Europe PMC source search with DOI/PMID citations, multi-page
+Dari RTL static sites with navigation and a non-submitting demo form,
+Word headings/tables/RTL and multi-sheet Excel, read-only GitHub
+issues/PR/checks, and a no-execution QA compile check. An offline
+end-to-end demo lives in `examples/phase5_demo.py`. Control boundaries
+are unchanged: no delete/merge/cost tools, publishing only records an
+approved intent by default, and the dermatology-education agent cannot
+use work tools. Documentation (Dari + English):
+[docs/phase-5-complete-agent.md](docs/phase-5-complete-agent.md).
+
 ## Configuration
 
 | Variable | Default | Description |
