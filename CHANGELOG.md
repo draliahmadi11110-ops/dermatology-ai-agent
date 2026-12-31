@@ -1,5 +1,14 @@
 # Changelog — تاریخچهٔ تغییرات
 
+## 1.5.0 — 2026-12-31
+
+Full line-by-line Dari translation without reduction: structured article
+blocks (title, abstract, headings, every paragraph, table captions/cells,
+figure captions, references unchanged in Latin), paragraph-by-paragraph
+batch translation with progress and retries, no 18,000-character cap,
+OA-status badge per result, and an explicit pre-download warning when
+only the abstract is legally available (paywalls never bypassed).
+
 ## 1.4.0 — 2026-12-31
 
 Full article + Dari translation download per research result in the online
