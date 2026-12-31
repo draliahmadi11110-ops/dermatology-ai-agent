@@ -6,3 +6,11 @@ venv/
 .pytest_cache/
 coverage.xml
 htmlcov/
+.env.*
+!.env.example
+*.sqlite3
+*.sqlite3-journal
+*.key
+*.pem
+data/
+workspace/

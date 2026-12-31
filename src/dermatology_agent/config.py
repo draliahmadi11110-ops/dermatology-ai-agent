@@ -35,6 +35,7 @@ class Settings:
     max_request_bytes: int = 16_384
     log_level: str = "INFO"
     memory_path: str = "./data/project-memory.sqlite3"
+    memory_encryption_key: str | None = None
     workspace_path: str = "./workspace"
 
     @classmethod
@@ -84,6 +85,31 @@ class Settings:
             raise ConfigurationError(
                 "DERMATOLOGY_AGENT_APPROVAL_API_KEY must differ from the service API key"
             )
+        provider_api_key = os.getenv("DERMATOLOGY_AGENT_API_KEY") or None
+        if provider_api_key and (
+            hmac.compare_digest(provider_api_key, service_api_key)
+            or hmac.compare_digest(provider_api_key, approval_api_key)
+        ):
+            raise ConfigurationError(
+                "Provider, service and approval API keys must all be different"
+            )
+        memory_encryption_key = (
+            os.getenv("DERMATOLOGY_AGENT_MEMORY_ENCRYPTION_KEY") or None
+        )
+        if memory_encryption_key is not None:
+            if len(memory_encryption_key) < 32:
+                raise ConfigurationError(
+                    "DERMATOLOGY_AGENT_MEMORY_ENCRYPTION_KEY must contain "
+                    "at least 32 characters"
+                )
+            if any(
+                hmac.compare_digest(memory_encryption_key, other)
+                for other in (service_api_key, approval_api_key, provider_api_key or "")
+                if other
+            ):
+                raise ConfigurationError(
+                    "Memory encryption key must differ from all API keys"
+                )
 
         return cls(
             host=os.getenv("DERMATOLOGY_AGENT_HOST", cls.host),
@@ -109,4 +135,5 @@ class Settings:
             workspace_path=os.getenv(
                 "DERMATOLOGY_AGENT_WORKSPACE_PATH", cls.workspace_path
             ),
+            memory_encryption_key=memory_encryption_key,
         )

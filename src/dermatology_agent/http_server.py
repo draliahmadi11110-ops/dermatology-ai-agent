@@ -8,6 +8,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import BoundedSemaphore
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from .agent import DermatologyEducationAgent
 from .config import ConfigurationError, Settings
@@ -21,6 +22,7 @@ from .multiagent.contracts import (
 )
 from .multiagent.memory import ProjectStore
 from .multiagent.orchestrator import MultiAgentOrchestrator
+from .multiagent.privacy import validate_project_id
 from .provider import ChatCompletionsProvider
 
 logger = logging.getLogger(__name__)
@@ -85,7 +87,9 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
         else None
     )
     agent = DermatologyEducationAgent(provider)
-    store = ProjectStore(settings.memory_path)
+    store = ProjectStore(
+        settings.memory_path, encryption_key=settings.memory_encryption_key
+    )
     orchestrator = MultiAgentOrchestrator(
         provider=provider,
         store=store,
@@ -94,6 +98,26 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
 
     class RequestHandler(BaseHTTPRequestHandler):
         server_version = "DermatologyEducationAgent/0.1"
+        sys_version = ""
+
+        def handle_expect_100(self) -> bool:
+            self._error(
+                HTTPStatus.EXPECTATION_FAILED,
+                "expectation_failed",
+                "Expect: 100-continue is not supported",
+            )
+            return False
+
+        def _method_not_allowed(self) -> None:
+            self._error(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                "Method not allowed",
+            )
+
+        do_PUT = _method_not_allowed
+        do_PATCH = _method_not_allowed
+        do_OPTIONS = _method_not_allowed
 
         def do_GET(self) -> None:
             if self.path == "/health":
@@ -150,8 +174,20 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                     return
                 self._send_json(HTTPStatus.OK, _snapshot_payload(snapshot))
                 return
-            if self.path == "/v2/memory":
-                self._send_json(HTTPStatus.OK, {"items": store.list_memory()})
+            parsed = urlsplit(self.path)
+            if parsed.path == "/v2/memory":
+                try:
+                    project_id = validate_project_id(
+                        parse_qs(parsed.query).get("project_id", ["default"])[0]
+                    )
+                except ValueError:
+                    self._error(
+                        HTTPStatus.BAD_REQUEST, "invalid_project", "Invalid project_id"
+                    )
+                    return
+                self._send_json(
+                    HTTPStatus.OK, {"items": store.list_memory(project_id)}
+                )
                 return
             self._error(HTTPStatus.NOT_FOUND, "not_found", "Route not found")
 
@@ -324,9 +360,24 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 return
-            memory_match = MEMORY_ID_PATTERN.fullmatch(self.path)
+            parsed = urlsplit(self.path)
+            memory_match = MEMORY_ID_PATTERN.fullmatch(parsed.path)
             if memory_match:
-                if not store.delete_memory(memory_match.group(1)):
+                project_values = parse_qs(parsed.query).get("project_id")
+                try:
+                    project_id = (
+                        validate_project_id(project_values[0])
+                        if project_values
+                        else None
+                    )
+                except ValueError:
+                    self._error(
+                        HTTPStatus.BAD_REQUEST, "invalid_project", "Invalid project_id"
+                    )
+                    return
+                if not store.delete_memory(
+                    memory_match.group(1), project_id=project_id
+                ):
                     self._error(HTTPStatus.NOT_FOUND, "not_found", "Memory item not found")
                     return
                 self.send_response(HTTPStatus.NO_CONTENT)
@@ -367,6 +418,17 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
             )
 
         def _read_json(self) -> dict[str, Any] | None:
+            if (
+                self.headers.get("Transfer-Encoding") is not None
+                or len(self.headers.get_all("Content-Length", [])) > 1
+            ):
+                self.close_connection = True
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_request",
+                    "Ambiguous request framing is not accepted",
+                )
+                return None
             if self.headers.get_content_type() != "application/json":
                 self._error(
                     HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
@@ -418,6 +480,7 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
             remember_result = payload.get("remember_result", False)
             use_project_memory = payload.get("use_project_memory", False)
             privacy_acknowledged = payload.get("privacy_acknowledged")
+            project_id = payload.get("project_id", "default")
             if not isinstance(kind, str) or not isinstance(goal, str):
                 self._error(
                     HTTPStatus.BAD_REQUEST,
@@ -442,6 +505,13 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                     "output_path must be a string",
                 )
                 return
+            if not isinstance(project_id, str):
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_task",
+                    "project_id must be a string",
+                )
+                return
             if (
                 not isinstance(remember_result, bool)
                 or not isinstance(use_project_memory, bool)
@@ -462,6 +532,7 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                     remember_result=remember_result,
                     use_project_memory=use_project_memory,
                     privacy_acknowledged=privacy_acknowledged,
+                    project_id=project_id,
                 )
                 task_id = str(uuid.uuid4())
                 snapshot = orchestrator.create_task(request, task_id=task_id)
@@ -534,6 +605,10 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(encoded)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "default-src 'none'")
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()
@@ -558,6 +633,7 @@ def _snapshot_payload(snapshot: TaskSnapshot) -> dict[str, Any]:
         "steps": [_step_payload(step) for step in snapshot.steps],
         "output": snapshot.output,
         "pending_approval_id": snapshot.pending_approval_id,
+        "project_id": snapshot.project_id,
     }
 
 

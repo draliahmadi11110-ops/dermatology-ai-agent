@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from .contracts import ToolCall
 from .memory import ProjectStore
-from .privacy import validate_project_text
+from .privacy import validate_project_id, validate_project_text
 
 
 class ToolPermissionError(PermissionError):
@@ -82,14 +82,16 @@ class ToolRegistry:
         if tool.requires_approval:
             if approval_id is None:
                 raise ApprovalRequired(f"Tool {tool.name} requires human approval")
-            approval = self.store.consume_approval(approval_id)
-            if (
-                approval["task_id"] != task_id
-                or approval["tool_name"] != tool.name
-                or approval["agent_id"] != agent_id
-                or approval["arguments"] != call.arguments
-            ):
-                raise ToolPermissionError("Approval does not match the requested operation")
+            try:
+                approval = self.store.consume_approval(
+                    approval_id,
+                    expected_task_id=task_id,
+                    expected_tool_name=tool.name,
+                    expected_agent_id=agent_id,
+                    expected_arguments=call.arguments,
+                )
+            except ValueError as error:
+                raise ToolPermissionError(str(error)) from error
             result = tool.handler(task_id, approval["arguments"])
             self.store.complete_approval(approval_id)
             return result
@@ -119,9 +121,16 @@ def register_project_tools(
     store: ProjectStore,
     workspace: str | Path,
 ) -> None:
-    workspace_root = Path(workspace).expanduser().resolve()
+    requested_workspace = Path(workspace).expanduser()
+    if os.name == "posix" and requested_workspace.is_symlink():
+        raise PermissionError("Workspace cannot be a symbolic link")
+    if os.name == "posix" and requested_workspace.exists():
+        os.chmod(requested_workspace, 0o700)
+    workspace_root = requested_workspace.resolve()
 
     def validate_file_write(arguments: dict[str, Any]) -> None:
+        if set(arguments) != {"path", "content"}:
+            raise ValueError("File writes require exactly path and content")
         relative = arguments.get("path")
         content = arguments.get("content")
         if not isinstance(relative, str) or not isinstance(content, str):
@@ -138,15 +147,16 @@ def register_project_tools(
         if relative_path.is_absolute() or ".." in relative_path.parts:
             raise ValueError("File path must stay inside the configured workspace")
         if any(
-            part == ".git"
-            or part == ".ssh"
-            or part.startswith(".env")
-            or part.endswith((".key", ".pem"))
+            part.startswith(".")
             or "credential" in part.casefold()
             or "secret" in part.casefold()
             for part in relative_path.parts
         ):
             raise ValueError("Sensitive configuration paths cannot be written by an agent")
+        if relative_path.suffix.casefold() not in {".md", ".txt", ".json", ".csv"}:
+            raise ValueError(
+                "Agent file writes are limited to .md, .txt, .json and .csv documents"
+            )
         target = workspace_root / relative_path
         if target.is_symlink():
             raise ValueError("Refusing to replace a symbolic link")
@@ -162,6 +172,9 @@ def register_project_tools(
         content = arguments["content"]
         relative_path = Path(relative)
         target = workspace_root / relative_path
+        workspace_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == "posix":
+            os.chmod(workspace_root, 0o700)
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         resolved_parent = target.parent.resolve()
         if not resolved_parent.is_relative_to(workspace_root):
@@ -197,10 +210,16 @@ def register_project_tools(
         if not isinstance(content, str):
             raise ValueError("Memory writes require text content")
         memory_id = str(uuid.uuid4())
-        store.add_memory(memory_id, task_id, content)
+        store.add_memory(
+            memory_id, task_id, content,
+            project_id=validate_project_id(arguments.get("project_id", "default")),
+        )
         return {"memory_id": memory_id, "stored": True}
 
     def validate_memory_write(arguments: dict[str, Any]) -> None:
+        if not set(arguments) <= {"content", "project_id"} or "content" not in arguments:
+            raise ValueError("Memory writes require content and optional project_id")
+        validate_project_id(arguments.get("project_id", "default"))
         content = arguments.get("content")
         if not isinstance(content, str):
             raise ValueError("Memory writes require text content")
@@ -210,7 +229,9 @@ def register_project_tools(
         task_id: str,
         arguments: dict[str, Any],
     ) -> dict[str, Any]:
-        return {"items": store.list_memory()}
+        if set(arguments) != {"project_id"}:
+            raise ValueError("Memory reads require exactly a project_id")
+        return {"items": store.list_memory(validate_project_id(arguments["project_id"]))}
 
     registry.register(
         ToolDefinition(

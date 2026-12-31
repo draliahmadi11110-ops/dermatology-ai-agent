@@ -34,6 +34,7 @@ class TaskRequest:
     kind: TaskKind
     goal: str
     context: dict[str, str] = field(default_factory=dict)
+    project_id: str = "default"
     output_path: str | None = None
     remember_result: bool = False
     use_project_memory: bool = False
@@ -98,4 +99,5 @@ class TaskSnapshot:
     steps: tuple[StepRecord, ...]
     output: str | None = None
     pending_approval_id: str | None = None
+    project_id: str = "default"
 

@@ -2,7 +2,18 @@ import json
 import logging
 import socket
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    # Never follow redirects: a redirect could downgrade HTTPS or leak
+    # the Authorization header to another host.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def urlopen(request, timeout=None):
+    return build_opener(_NoRedirect).open(request, timeout=timeout)
 
 from .errors import ProviderTimeout, ProviderUnavailable
 
