@@ -1,5 +1,17 @@
 # Changelog — تاریخچهٔ تغییرات
 
+## 1.1.0 — 2026-12-31
+
+### Phase 8 — Mobile app (PWA)
+- Dashboard is an installable PWA («ایجنت درماتولوژی», fa-AF RTL,
+  standalone): web app manifest, generated 192/512 + maskable +
+  apple-touch icons (stdlib PNG), Dari offline page, install prompt
+  button and iOS Add-to-Home-Screen note.
+- Service worker caches the app shell only; API responses and
+  authenticated data are never cached. Install requires HTTPS
+  (except localhost); the backend server is still required.
+  See [docs/phase-8-pwa.md](docs/phase-8-pwa.md).
+
 ## 1.0.0 — 2026-12-31
 
 First complete release. Phases 1–6 merged to `main`; 102 tests pass on
