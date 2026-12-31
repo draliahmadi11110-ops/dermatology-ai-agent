@@ -127,6 +127,22 @@ approved intent by default, and the dermatology-education agent cannot
 use work tools. Documentation (Dari + English):
 [docs/phase-5-complete-agent.md](docs/phase-5-complete-agent.md).
 
+## Phase 6 dashboard and deployment readiness
+
+The service now serves a Dari RTL / English web dashboard at `/` (or
+`/dashboard`): agent status, recent tasks, pending approvals with
+approve/reject, project-memory metadata and the tool list, all read from
+the authenticated API (`/v2/dashboard/status`, `/v2/tasks`,
+`/v2/approvals`, `/v2/memory/metadata`). Keys typed into the dashboard
+live only in that tab's memory — never localStorage, cookies, or the
+URL — under a strict Content-Security-Policy with no external assets.
+Deployment readiness ships `docker-compose.yml` (loopback-only,
+read-only, dropped capabilities, resource limits, healthcheck),
+`.env.example` placeholders, a systemd example, and
+[docs/deployment.md](docs/deployment.md). Nothing is published publicly;
+hosting and publishing remain the owner's decision. Documentation
+(Dari + English): [docs/phase-6-dashboard.md](docs/phase-6-dashboard.md).
+
 ## Configuration
 
 | Variable | Default | Description |

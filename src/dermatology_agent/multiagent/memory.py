@@ -454,6 +454,84 @@ class ProjectStore:
             items.append(item)
         return items
 
+
+    @staticmethod
+    def _bounded_limit(limit: int) -> int:
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            raise ValueError("limit must be an integer")
+        return max(1, min(limit, 100))
+
+    def list_tasks(self, *, limit: int = 50, project_id: str | None = None) -> list[dict[str, Any]]:
+        """Recent task metadata for the dashboard (goal text truncated)."""
+        limit = self._bounded_limit(limit)
+        query = ("SELECT task_id, kind, goal, status, pending_approval_id, "
+                 "created_at, updated_at, project_id FROM tasks")
+        params: tuple[Any, ...] = ()
+        if project_id is not None:
+            query += " WHERE project_id = ?"
+            params = (validate_project_id(project_id),)
+        query += " ORDER BY updated_at DESC LIMIT ?"
+        with self._connect() as connection:
+            rows = connection.execute(query, (*params, limit)).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            goal = self._decrypt(item.pop("goal")) or ""
+            item["goal_preview"] = goal[:200]
+            items.append(item)
+        return items
+
+    def list_pending_approvals(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Live pending approvals, newest first, arguments included."""
+        limit = self._bounded_limit(limit)
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM approvals WHERE status = 'pending' "
+                "AND expires_at >= ? ORDER BY created_at DESC LIMIT ?",
+                (time.time(), limit),
+            ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["arguments"] = json.loads(self._decrypt(item.pop("arguments_json")))
+            items.append(item)
+        return items
+
+    def list_memory_metadata(self, project_id: str = "default", *, limit: int = 50) -> list[dict[str, Any]]:
+        """Memory metadata only: no content leaves the store here."""
+        limit = self._bounded_limit(limit)
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT memory_id, task_id, created_at, project_id, "
+                "LENGTH(content) AS stored_chars FROM project_memory "
+                "WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+                (validate_project_id(project_id), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def dashboard_counts(self) -> dict[str, Any]:
+        now = time.time()
+        with self._connect() as connection:
+            task_rows = connection.execute(
+                "SELECT status, COUNT(*) AS n FROM tasks GROUP BY status"
+            ).fetchall()
+            pending = connection.execute(
+                "SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending' "
+                "AND expires_at >= ?", (now,),
+            ).fetchone()["n"]
+            memory_items = connection.execute(
+                "SELECT COUNT(*) AS n FROM project_memory"
+            ).fetchone()["n"]
+            projects = connection.execute(
+                "SELECT COUNT(DISTINCT project_id) AS n FROM tasks"
+            ).fetchone()["n"]
+        return {
+            "tasks_by_status": {row["status"]: row["n"] for row in task_rows},
+            "pending_approvals": pending,
+            "memory_items": memory_items,
+            "projects": projects,
+        }
+
     def memory_context(
         self, project_id: str = "default", *, max_items: int = 5, max_characters: int = 8_000
     ) -> str:
