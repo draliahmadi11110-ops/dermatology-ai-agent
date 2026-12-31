@@ -100,7 +100,7 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
     )
 
     class RequestHandler(BaseHTTPRequestHandler):
-        server_version = "DermatologyEducationAgent/0.1"
+        server_version = "DermatologyEducationAgent/1.0"
         sys_version = ""
 
         def handle_expect_100(self) -> bool:
