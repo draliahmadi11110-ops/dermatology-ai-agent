@@ -1,7 +1,9 @@
 import http.client
 import json
+import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from dermatology_agent.config import Settings
 from dermatology_agent.http_server import BoundedThreadingHTTPServer, make_handler
@@ -10,9 +12,11 @@ from dermatology_agent.safety import DISCLAIMER, EMERGENCY_RESPONSE
 
 class HttpServerTests(unittest.TestCase):
     service_api_key = "test-service-key-" + "x" * 32
+    approval_api_key = "test-approval-key-" + "x" * 32
 
     @classmethod
     def setUpClass(cls) -> None:
+        cls.storage = tempfile.TemporaryDirectory()
         cls.server = BoundedThreadingHTTPServer(
             ("127.0.0.1", 0),
             make_handler(
@@ -20,6 +24,9 @@ class HttpServerTests(unittest.TestCase):
                     host="127.0.0.1",
                     port=0,
                     service_api_key=cls.service_api_key,
+                    approval_api_key=cls.approval_api_key,
+                    memory_path=f"{cls.storage.name}/memory.sqlite3",
+                    workspace_path=f"{cls.storage.name}/workspace",
                 )
             ),
         )
@@ -31,6 +38,7 @@ class HttpServerTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         cls.thread.join(timeout=2)
+        cls.storage.cleanup()
 
     def request(
         self,
@@ -47,6 +55,8 @@ class HttpServerTests(unittest.TestCase):
             headers["Authorization"] = (
                 f"Bearer {auth_token or self.service_api_key}"
             )
+        elif auth_token is not None:
+            headers["Authorization"] = f"Bearer {auth_token}"
         connection.request(
             method,
             path,
@@ -176,6 +186,242 @@ class HttpServerTests(unittest.TestCase):
 
         self.assertEqual(status, 400)
         self.assertEqual(payload["error"]["code"], "invalid_json")
+
+    def test_v2_task_requires_authentication(self) -> None:
+        status, payload = self.request(
+            "POST",
+            "/v2/tasks",
+            json.dumps(
+                {
+                    "kind": "software_engineering",
+                    "goal": "Create a proposal.",
+                    "privacy_acknowledged": True,
+                }
+            ).encode(),
+            authorized=False,
+        )
+
+        self.assertEqual(status, 401)
+        self.assertEqual(payload["error"]["code"], "unauthorized")
+
+    def test_v2_task_validates_kind_and_privacy_acknowledgement(self) -> None:
+        status, payload = self.request(
+            "POST",
+            "/v2/tasks",
+            json.dumps(
+                {
+                    "kind": "unknown",
+                    "goal": "Create a proposal.",
+                    "privacy_acknowledged": True,
+                }
+            ).encode(),
+        )
+
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["code"], "invalid_task")
+
+    def test_v2_task_without_model_returns_service_unavailable(self) -> None:
+        status, payload = self.request(
+            "POST",
+            "/v2/tasks",
+            json.dumps(
+                {
+                    "kind": "research",
+                    "goal": "Summarize a topic.",
+                    "privacy_acknowledged": True,
+                }
+            ).encode(),
+        )
+
+        self.assertEqual(status, 503)
+        self.assertEqual(payload["error"]["code"], "model_not_configured")
+        task_id = payload["error"]["task_id"]
+        status, task = self.request(
+            "GET",
+            f"/v2/tasks/{task_id}",
+            auth_token=self.service_api_key,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(task["status"], "failed")
+
+
+class FakeHttpProvider:
+    def __init__(self, **kwargs) -> None:
+        pass
+
+    def complete(self, *, system_prompt: str, question: str) -> str:
+        return "A concise, non-diagnostic project proposal."
+
+
+class MultiAgentHttpTests(unittest.TestCase):
+    service_api_key = "test-service-key-" + "y" * 32
+    approval_api_key = "test-approval-key-" + "y" * 32
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.storage = tempfile.TemporaryDirectory()
+        settings = Settings(
+            service_api_key=cls.service_api_key,
+            approval_api_key=cls.approval_api_key,
+            api_key="provider-test-key",
+            memory_path=f"{cls.storage.name}/data/memory.sqlite3",
+            workspace_path=f"{cls.storage.name}/workspace",
+        )
+        with patch(
+            "dermatology_agent.http_server.ChatCompletionsProvider",
+            FakeHttpProvider,
+        ):
+            cls.server = BoundedThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                make_handler(settings),
+            )
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=2)
+        cls.storage.cleanup()
+
+    def request(self, method: str, path: str, payload=None, token: str | None = None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+        body = json.dumps(payload).encode() if payload is not None else None
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        response_body = response.read()
+        connection.close()
+        return response.status, json.loads(response_body) if response_body else None
+
+    def test_separate_approval_key_gates_file_write_and_replay(self) -> None:
+        status, task = self.request(
+            "POST",
+            "/v2/tasks",
+            {
+                "kind": "software_engineering",
+                "goal": "Draft an implementation proposal.",
+                "output_path": "proposal.md",
+                "privacy_acknowledged": True,
+            },
+            self.service_api_key,
+        )
+        self.assertEqual(status, 202)
+        self.assertEqual(task["status"], "waiting_approval")
+        approval_id = task["pending_approval_id"]
+
+        status, _ = self.request(
+            "GET",
+            f"/v2/approvals/{approval_id}",
+            token=self.service_api_key,
+        )
+        self.assertEqual(status, 401)
+        status, approval = self.request(
+            "GET",
+            f"/v2/approvals/{approval_id}",
+            token=self.approval_api_key,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(approval["tool_name"], "workspace.write_file")
+        self.assertEqual(approval["arguments"]["path"], "proposal.md")
+        self.assertEqual(
+            approval["arguments"]["content"],
+            "## software_engineering\nA concise, non-diagnostic project proposal.",
+        )
+
+        status, _ = self.request(
+            "POST",
+            f"/v2/approvals/{approval_id}",
+            {"decision": "approved"},
+            self.service_api_key,
+        )
+        self.assertEqual(status, 401)
+
+        status, completed = self.request(
+            "POST",
+            f"/v2/approvals/{approval_id}",
+            {"decision": "approved"},
+            self.approval_api_key,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(completed["status"], "completed")
+
+        status, _ = self.request(
+            "POST",
+            f"/v2/approvals/{approval_id}",
+            {"decision": "approved"},
+            self.approval_api_key,
+        )
+        self.assertEqual(status, 409)
+
+        status, fetched = self.request(
+            "GET",
+            f"/v2/tasks/{task['task_id']}",
+            token=self.service_api_key,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(fetched["status"], "completed")
+
+        status, _ = self.request(
+            "DELETE",
+            f"/v2/tasks/{task['task_id']}",
+            token=self.service_api_key,
+        )
+        self.assertEqual(status, 204)
+        status, _ = self.request(
+            "GET",
+            f"/v2/tasks/{task['task_id']}",
+            token=self.service_api_key,
+        )
+        self.assertEqual(status, 404)
+
+    def test_project_memory_api_supports_approved_write_and_deletion(self) -> None:
+        status, task = self.request(
+            "POST",
+            "/v2/tasks",
+            {
+                "kind": "research",
+                "goal": "Summarize a general software topic.",
+                "remember_result": True,
+                "privacy_acknowledged": True,
+            },
+            self.service_api_key,
+        )
+        self.assertEqual(status, 202)
+        status, completed = self.request(
+            "POST",
+            f"/v2/approvals/{task['pending_approval_id']}",
+            {"decision": "approved"},
+            self.approval_api_key,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(completed["status"], "completed")
+
+        status, payload = self.request(
+            "GET",
+            "/v2/memory",
+            token=self.service_api_key,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["items"]), 1)
+        memory_id = payload["items"][0]["memory_id"]
+
+        status, _ = self.request(
+            "DELETE",
+            f"/v2/memory/{memory_id}",
+            token=self.service_api_key,
+        )
+        self.assertEqual(status, 204)
+        status, payload = self.request(
+            "GET",
+            "/v2/memory",
+            token=self.service_api_key,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["items"], [])
 
 
 if __name__ == "__main__":

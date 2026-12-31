@@ -1,3 +1,4 @@
+import hmac
 import ipaddress
 import os
 from dataclasses import dataclass
@@ -27,11 +28,14 @@ class Settings:
     port: int = 8000
     api_key: str = ""
     service_api_key: str = ""
+    approval_api_key: str = ""
     base_url: str = "https://api.openai.com/v1"
     model: str = "gpt-4o-mini"
     timeout_seconds: int = 20
     max_request_bytes: int = 16_384
     log_level: str = "INFO"
+    memory_path: str = "./data/project-memory.sqlite3"
+    workspace_path: str = "./workspace"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -71,12 +75,22 @@ class Settings:
             raise ConfigurationError(
                 "DERMATOLOGY_AGENT_SERVICE_API_KEY must contain at least 32 characters"
             )
+        approval_api_key = os.getenv("DERMATOLOGY_AGENT_APPROVAL_API_KEY", "")
+        if len(approval_api_key) < 32:
+            raise ConfigurationError(
+                "DERMATOLOGY_AGENT_APPROVAL_API_KEY must contain at least 32 characters"
+            )
+        if hmac.compare_digest(service_api_key, approval_api_key):
+            raise ConfigurationError(
+                "DERMATOLOGY_AGENT_APPROVAL_API_KEY must differ from the service API key"
+            )
 
         return cls(
             host=os.getenv("DERMATOLOGY_AGENT_HOST", cls.host),
             port=_integer_env("DERMATOLOGY_AGENT_PORT", cls.port, 1, 65_535),
             api_key=os.getenv("DERMATOLOGY_AGENT_API_KEY", ""),
             service_api_key=service_api_key,
+            approval_api_key=approval_api_key,
             base_url=base_url,
             model=os.getenv("DERMATOLOGY_AGENT_MODEL", cls.model),
             timeout_seconds=_integer_env(
@@ -89,4 +103,10 @@ class Settings:
                 1_048_576,
             ),
             log_level=log_level,
+            memory_path=os.getenv(
+                "DERMATOLOGY_AGENT_MEMORY_PATH", cls.memory_path
+            ),
+            workspace_path=os.getenv(
+                "DERMATOLOGY_AGENT_WORKSPACE_PATH", cls.workspace_path
+            ),
         )

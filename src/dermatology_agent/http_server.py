@@ -1,6 +1,9 @@
 import hmac
 import json
 import logging
+import re
+import time
+import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import BoundedSemaphore
@@ -9,10 +12,22 @@ from typing import Any
 from .agent import DermatologyEducationAgent
 from .config import ConfigurationError, Settings
 from .errors import ProviderNotConfigured, ProviderTimeout, ProviderUnavailable
+from .multiagent.contracts import (
+    StepRecord,
+    TaskKind,
+    TaskRequest,
+    TaskSnapshot,
+    TaskStatus,
+)
+from .multiagent.memory import ProjectStore
+from .multiagent.orchestrator import MultiAgentOrchestrator
 from .provider import ChatCompletionsProvider
 
 logger = logging.getLogger(__name__)
 MAX_QUESTION_LENGTH = 4_000
+TASK_ID_PATTERN = re.compile(r"/v2/tasks/([0-9a-f-]{36})")
+APPROVAL_ID_PATTERN = re.compile(r"/v2/approvals/([0-9a-f-]{36})")
+MEMORY_ID_PATTERN = re.compile(r"/v2/memory/([0-9a-f-]{36})")
 
 
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
@@ -51,6 +66,14 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
         raise ConfigurationError(
             "A service API key of at least 32 characters is required"
         )
+    if len(settings.approval_api_key) < 32:
+        raise ConfigurationError(
+            "A separate approval API key of at least 32 characters is required"
+        )
+    if hmac.compare_digest(settings.service_api_key, settings.approval_api_key):
+        raise ConfigurationError(
+            "Service and approval API keys must be different"
+        )
     provider = (
         ChatCompletionsProvider(
             base_url=settings.base_url,
@@ -62,126 +85,183 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
         else None
     )
     agent = DermatologyEducationAgent(provider)
+    store = ProjectStore(settings.memory_path)
+    orchestrator = MultiAgentOrchestrator(
+        provider=provider,
+        store=store,
+        workspace=settings.workspace_path,
+    )
 
     class RequestHandler(BaseHTTPRequestHandler):
         server_version = "DermatologyEducationAgent/0.1"
 
         def do_GET(self) -> None:
-            if self.path != "/health":
+            if self.path == "/health":
                 self._send_json(
-                    HTTPStatus.NOT_FOUND,
-                    {"error": {"code": "not_found", "message": "Route not found"}},
+                    HTTPStatus.OK,
+                    {"status": "ok", "model_configured": provider is not None},
                 )
                 return
-            self._send_json(
-                HTTPStatus.OK,
-                {"status": "ok", "model_configured": provider is not None},
-            )
+            approval_match = APPROVAL_ID_PATTERN.fullmatch(self.path)
+            if approval_match:
+                if not self._is_authorized(settings.approval_api_key):
+                    self._unauthorized()
+                    return
+                try:
+                    approval = store.approval(approval_match.group(1))
+                except KeyError:
+                    self._error(
+                        HTTPStatus.NOT_FOUND,
+                        "not_found",
+                        "Approval not found",
+                    )
+                    return
+                if (
+                    approval["status"] != "pending"
+                    or approval["expires_at"] < time.time()
+                ):
+                    self._error(
+                        HTTPStatus.CONFLICT,
+                        "approval_unavailable",
+                        "Approval is no longer pending or has expired",
+                    )
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "approval_id": approval["approval_id"],
+                        "task_id": approval["task_id"],
+                        "agent_id": approval["agent_id"],
+                        "tool_name": approval["tool_name"],
+                        "arguments": approval["arguments"],
+                        "expires_at": approval["expires_at"],
+                    },
+                )
+                return
+            if not self._is_authorized(settings.service_api_key):
+                self._unauthorized()
+                return
+            task_match = TASK_ID_PATTERN.fullmatch(self.path)
+            if task_match:
+                try:
+                    snapshot = orchestrator.get_task(task_match.group(1))
+                except KeyError:
+                    self._error(HTTPStatus.NOT_FOUND, "not_found", "Task not found")
+                    return
+                self._send_json(HTTPStatus.OK, _snapshot_payload(snapshot))
+                return
+            if self.path == "/v2/memory":
+                self._send_json(HTTPStatus.OK, {"items": store.list_memory()})
+                return
+            self._error(HTTPStatus.NOT_FOUND, "not_found", "Route not found")
 
         def do_POST(self) -> None:
+            if self.path == "/v2/tasks":
+                if not self._is_authorized(settings.service_api_key):
+                    self._unauthorized()
+                    return
+                payload = self._read_json()
+                if payload is None:
+                    return
+                self._create_task(payload)
+                return
+            approval_match = APPROVAL_ID_PATTERN.fullmatch(self.path)
+            if approval_match:
+                if not self._is_authorized(settings.approval_api_key):
+                    self._unauthorized()
+                    return
+                payload = self._read_json()
+                if payload is None:
+                    return
+                decision = payload.get("decision")
+                if not isinstance(decision, str) or decision not in {
+                    "approved",
+                    "rejected",
+                }:
+                    self._error(
+                        HTTPStatus.BAD_REQUEST,
+                        "invalid_decision",
+                        "decision must be approved or rejected",
+                    )
+                    return
+                try:
+                    approval_task_id = store.approval(approval_match.group(1))[
+                        "task_id"
+                    ]
+                except KeyError:
+                    self._error(
+                        HTTPStatus.NOT_FOUND,
+                        "not_found",
+                        "Approval not found",
+                    )
+                    return
+                try:
+                    snapshot = orchestrator.decide_approval(
+                        approval_match.group(1),
+                        decision,
+                    )
+                except KeyError:
+                    self._error(
+                        HTTPStatus.NOT_FOUND,
+                        "not_found",
+                        "Approval not found",
+                    )
+                    return
+                except ValueError:
+                    self._error(
+                        HTTPStatus.CONFLICT,
+                        "approval_unavailable",
+                        "Approval is no longer pending or has expired",
+                    )
+                    return
+                except (PermissionError, OSError, ProviderNotConfigured):
+                    self._error(
+                        HTTPStatus.CONFLICT,
+                        "operation_failed",
+                        "The approved operation could not be completed",
+                    )
+                    return
+                except ProviderTimeout:
+                    self._error(
+                        HTTPStatus.GATEWAY_TIMEOUT,
+                        "model_timeout",
+                        "Model provider timed out",
+                        task_id=approval_task_id,
+                    )
+                    return
+                except ProviderUnavailable:
+                    self._error(
+                        HTTPStatus.BAD_GATEWAY,
+                        "model_unavailable",
+                        "Model provider is unavailable",
+                        task_id=approval_task_id,
+                    )
+                    return
+                self._send_json(HTTPStatus.OK, _snapshot_payload(snapshot))
+                return
             if self.path != "/v1/consultations":
-                self._send_json(
-                    HTTPStatus.NOT_FOUND,
-                    {"error": {"code": "not_found", "message": "Route not found"}},
-                )
+                self._error(HTTPStatus.NOT_FOUND, "not_found", "Route not found")
                 return
-            if not self._is_authorized():
-                self.close_connection = True
-                self._send_json(
-                    HTTPStatus.UNAUTHORIZED,
-                    {
-                        "error": {
-                            "code": "unauthorized",
-                            "message": "A valid bearer token is required",
-                        }
-                    },
-                    headers={
-                        "WWW-Authenticate": "Bearer",
-                        "Connection": "close",
-                    },
-                )
+            if not self._is_authorized(settings.service_api_key):
+                self._unauthorized()
                 return
-            if self.headers.get_content_type() != "application/json":
-                self._send_json(
-                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
-                    {
-                        "error": {
-                            "code": "unsupported_media_type",
-                            "message": "Content-Type must be application/json",
-                        }
-                    },
-                )
-                return
-
-            content_length = self.headers.get("Content-Length")
-            try:
-                body_length = int(content_length or "")
-            except ValueError:
-                body_length = 0
-            if body_length < 1:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {
-                        "error": {
-                            "code": "invalid_request",
-                            "message": "Request body is required",
-                        }
-                    },
-                )
-                return
-            if body_length > settings.max_request_bytes:
-                self._send_json(
-                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                    {"error": {"code": "request_too_large", "message": "Request body is too large"}},
-                )
-                return
-
-            try:
-                payload = json.loads(self.rfile.read(body_length))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {
-                        "error": {
-                            "code": "invalid_json",
-                            "message": "Request body must be valid JSON",
-                        }
-                    },
-                )
-                return
-            if not isinstance(payload, dict):
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {
-                        "error": {
-                            "code": "invalid_request",
-                            "message": "Expected a JSON object",
-                        }
-                    },
-                )
+            payload = self._read_json()
+            if payload is None:
                 return
             question = payload.get("question")
             if not isinstance(question, str) or not question.strip():
-                self._send_json(
+                self._error(
                     HTTPStatus.BAD_REQUEST,
-                    {
-                        "error": {
-                            "code": "invalid_question",
-                            "message": "question must be a non-empty string",
-                        }
-                    },
+                    "invalid_question",
+                    "question must be a non-empty string",
                 )
                 return
             question = question.strip()
             if len(question) > MAX_QUESTION_LENGTH:
-                self._send_json(
+                self._error(
                     HTTPStatus.BAD_REQUEST,
-                    {
-                        "error": {
-                            "code": "question_too_long",
-                            "message": f"question must be at most {MAX_QUESTION_LENGTH} characters",
-                        }
-                    },
+                    "question_too_long",
+                    f"question must be at most {MAX_QUESTION_LENGTH} characters",
                 )
                 return
 
@@ -231,13 +311,37 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                 },
             )
 
+        def do_DELETE(self) -> None:
+            if not self._is_authorized(settings.service_api_key):
+                self._unauthorized()
+                return
+            task_match = TASK_ID_PATTERN.fullmatch(self.path)
+            if task_match:
+                if not store.delete_task(task_match.group(1)):
+                    self._error(HTTPStatus.NOT_FOUND, "not_found", "Task not found")
+                    return
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            memory_match = MEMORY_ID_PATTERN.fullmatch(self.path)
+            if memory_match:
+                if not store.delete_memory(memory_match.group(1)):
+                    self._error(HTTPStatus.NOT_FOUND, "not_found", "Memory item not found")
+                    return
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            self._error(HTTPStatus.NOT_FOUND, "not_found", "Route not found")
+
         def log_message(self, format_string: str, *args: Any) -> None:
             logger.info("HTTP request handling event")
 
         def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
             logger.info("HTTP method=%s status=%s", self.command or "-", code)
 
-        def _is_authorized(self) -> bool:
+        def _is_authorized(self, expected_key: str) -> bool:
             scheme, separator, token = self.headers.get(
                 "Authorization", ""
             ).partition(" ")
@@ -246,8 +350,177 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                 and bool(separator)
                 and hmac.compare_digest(
                     token.encode("utf-8"),
-                    settings.service_api_key.encode("utf-8"),
+                    expected_key.encode("utf-8"),
                 )
+            )
+
+        def _unauthorized(self) -> None:
+            self.close_connection = True
+            self._error(
+                HTTPStatus.UNAUTHORIZED,
+                "unauthorized",
+                "A valid bearer token is required",
+                headers={
+                    "WWW-Authenticate": "Bearer",
+                    "Connection": "close",
+                },
+            )
+
+        def _read_json(self) -> dict[str, Any] | None:
+            if self.headers.get_content_type() != "application/json":
+                self._error(
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    "unsupported_media_type",
+                    "Content-Type must be application/json",
+                )
+                return None
+            try:
+                body_length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                body_length = 0
+            if body_length < 1:
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_request",
+                    "Request body is required",
+                )
+                return None
+            if body_length > settings.max_request_bytes:
+                self._error(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    "request_too_large",
+                    "Request body is too large",
+                )
+                return None
+            try:
+                payload = json.loads(self.rfile.read(body_length))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_json",
+                    "Request body must be valid JSON",
+                )
+                return None
+            if not isinstance(payload, dict):
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_request",
+                    "Expected a JSON object",
+                )
+                return None
+            return payload
+
+        def _create_task(self, payload: dict[str, Any]) -> None:
+            kind = payload.get("kind")
+            goal = payload.get("goal")
+            context = payload.get("context", {})
+            output_path = payload.get("output_path")
+            remember_result = payload.get("remember_result", False)
+            use_project_memory = payload.get("use_project_memory", False)
+            privacy_acknowledged = payload.get("privacy_acknowledged")
+            if not isinstance(kind, str) or not isinstance(goal, str):
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_task",
+                    "kind and goal must be strings",
+                )
+                return
+            if not isinstance(context, dict) or any(
+                not isinstance(key, str) or not isinstance(value, str)
+                for key, value in context.items()
+            ):
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_task",
+                    "context must be an object containing only string values",
+                )
+                return
+            if output_path is not None and not isinstance(output_path, str):
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_task",
+                    "output_path must be a string",
+                )
+                return
+            if (
+                not isinstance(remember_result, bool)
+                or not isinstance(use_project_memory, bool)
+                or not isinstance(privacy_acknowledged, bool)
+            ):
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_task",
+                    "memory options and privacy_acknowledged must be booleans",
+                )
+                return
+            try:
+                request = TaskRequest(
+                    kind=TaskKind(kind),
+                    goal=goal,
+                    context=context,
+                    output_path=output_path,
+                    remember_result=remember_result,
+                    use_project_memory=use_project_memory,
+                    privacy_acknowledged=privacy_acknowledged,
+                )
+                task_id = str(uuid.uuid4())
+                snapshot = orchestrator.create_task(request, task_id=task_id)
+            except ValueError:
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_task",
+                    "Task request is invalid or contains disallowed private information",
+                )
+                return
+            except ProviderNotConfigured:
+                self._error(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    "model_not_configured",
+                    "Model provider is not configured",
+                    task_id=task_id,
+                )
+                return
+            except ProviderTimeout:
+                self._error(
+                    HTTPStatus.GATEWAY_TIMEOUT,
+                    "model_timeout",
+                    "Model provider timed out",
+                    task_id=task_id,
+                )
+                return
+            except ProviderUnavailable:
+                self._error(
+                    HTTPStatus.BAD_GATEWAY,
+                    "model_unavailable",
+                    "Model provider is unavailable",
+                    task_id=task_id,
+                )
+                return
+            status = (
+                HTTPStatus.ACCEPTED
+                if snapshot.status == TaskStatus.WAITING_APPROVAL
+                else HTTPStatus.UNPROCESSABLE_ENTITY
+                if snapshot.status == TaskStatus.FAILED
+                else HTTPStatus.CREATED
+            )
+            self._send_json(status, _snapshot_payload(snapshot))
+
+        def _error(
+            self,
+            status: HTTPStatus,
+            code: str,
+            message: str,
+            *,
+            headers: dict[str, str] | None = None,
+            task_id: str | None = None,
+        ) -> None:
+            error: dict[str, Any] = {"code": code, "message": message}
+            if task_id is not None:
+                error["task_id"] = task_id
+            self._send_json(
+                status,
+                {"error": error},
+                headers=headers,
             )
 
         def _send_json(
@@ -267,6 +540,35 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(encoded)
 
     return RequestHandler
+
+
+def _snapshot_payload(snapshot: TaskSnapshot) -> dict[str, Any]:
+    return {
+        "task_id": snapshot.task_id,
+        "kind": snapshot.kind.value,
+        "status": snapshot.status.value,
+        "plan": [
+            {
+                "index": step.index,
+                "agent_id": step.agent_id,
+                "responsibility": step.responsibility,
+            }
+            for step in snapshot.plan.steps
+        ],
+        "steps": [_step_payload(step) for step in snapshot.steps],
+        "output": snapshot.output,
+        "pending_approval_id": snapshot.pending_approval_id,
+    }
+
+
+def _step_payload(step: StepRecord) -> dict[str, Any]:
+    return {
+        "index": step.index,
+        "agent_id": step.agent_id,
+        "status": step.status.value,
+        "output": step.output,
+        "issue": step.issue,
+    }
 
 
 def serve(settings: Settings) -> None:
