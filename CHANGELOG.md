@@ -1,5 +1,15 @@
 # Changelog — تاریخچهٔ تغییرات
 
+## 1.3.0 — 2026-12-31
+
+Content standards: evidence classification/ranking, Vancouver citations
+with DOI/PMID verification links, deduplication, recency labels, abstract
+honesty (no fabricated findings), medical-safety block (red flags, drug
+prompts, educational disclaimer, no patient-specific dosing), Dari
+terminology glossary, structured Dari research report / open-ended exam
+questions / journal-club appraisal, 20-query benchmark + content QA,
+guideline source list and governance doc. Online PWA mirrors these.
+
 ## 1.2.0 — 2026-12-31
 
 World-standards hardening: dashboard accessibility (skip link, focus,

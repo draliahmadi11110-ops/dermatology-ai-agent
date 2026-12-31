@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Callable
 from xml.sax.saxutils import escape as xml_escape
 
+from .content import dari_research_report, exam_questions, journal_club_checklist, rank_citations, safety_block
 from .privacy import validate_project_text
 from .tools import ToolDefinition, ToolRegistry
 
@@ -699,12 +700,13 @@ def search_scientific_sources(
                 year=str(item.get("pubdate", ""))[:4],
                 authors=[a.get("name") for a in item.get("authors", [])][:10],
                 journal=item.get("fulljournalname") or item.get("source"),
+                pubtypes=item.get("pubtype", []),
             ))
         return citations
     if source == "crossref":
         url = "https://api.crossref.org/works?" + urllib.parse.urlencode(
             {"query.bibliographic": query, "rows": limit,
-             "select": "DOI,title,author,published,container-title,abstract"}
+             "select": "DOI,title,author,published,container-title,abstract,type"}
         )
         items = fetch(url).get("message", {}).get("items", [])[:limit]
         citations = []
@@ -725,6 +727,7 @@ def search_scientific_sources(
                 ][:10],
                 journal=(item.get("container-title") or [None])[0],
                 snippet=" ".join(abstract.split())[:1_000],
+                type=item.get("type"),
             ))
         return citations
     url = (
@@ -754,6 +757,7 @@ def search_scientific_sources(
             ][:10],
             journal=item.get("journalInfo", {}).get("journal", {}).get("title"),
             snippet=" ".join(str(item.get("abstractText", "")).split())[:1_000],
+            pubtypes=(item.get("pubTypeList") or {}).get("pubType", []),
         ))
     return citations
 
@@ -814,11 +818,19 @@ def register_work_tools(
                 resolver=resolver, fetcher=fetcher,
             )]}
         if "source" in arguments:
-            return {"citations": search_scientific_sources(
+            raw = search_scientific_sources(
                 arguments["source"], arguments["query"],
                 limit=arguments.get("limit", 5),
                 allowed_hosts=allowed_hosts, resolver=resolver, fetcher=fetcher,
-            )}
+            )
+            ranked = rank_citations(raw)
+            return {
+                "citations": ranked,
+                "safety": safety_block(arguments["query"]),
+                "report_dari": dari_research_report(arguments["query"], raw),
+                "exam_questions": exam_questions(arguments["query"], raw),
+                "journal_club": journal_club_checklist(ranked[0]) if ranked else None,
+            }
         search_url = SEARCH_ENDPOINT + "?" + urllib.parse.urlencode(
             {"q": arguments["query"]}
         )
