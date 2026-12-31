@@ -200,7 +200,7 @@ def _pinned_https_fetch(
                 path,
                 headers={
                     "Host": hostname,
-                    "User-Agent": "dermatology-ai-agent-research/0.1",
+                    "User-Agent": "dermatology-ai-agent-research/1.0",
                     "Accept": "text/html,text/plain,application/json",
                     "Connection": "close",
                 },
@@ -1157,7 +1157,7 @@ def register_work_tools(
             data=json.dumps(payload).encode() if payload is not None else None,
             headers={
                 "Accept": "application/vnd.github+json",
-                "User-Agent": "dermatology-ai-agent/0.1",
+                "User-Agent": "dermatology-ai-agent/1.0",
                 **({"Authorization": f"Bearer {github_token}"} if github_token else {}),
                 **({"Content-Type": "application/json"} if payload is not None else {}),
             },

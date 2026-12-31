@@ -1,0 +1,48 @@
+# Changelog — تاریخچهٔ تغییرات
+
+## 1.0.0 — 2026-12-31
+
+First complete release. Phases 1–6 merged to `main`; 102 tests pass on
+Python 3.11 and 3.12. No public deployment; hosting remains the owner's
+decision.
+
+### Phase 6 — Dashboard and deployment readiness
+- Dari RTL / English web dashboard at `/`: agent status, recent tasks,
+  pending approvals with approve/reject, project-memory metadata, tool
+  list. Keys live only in tab memory; strict CSP; no external assets.
+- Authenticated dashboard APIs; `docker-compose.yml` (loopback-only,
+  hardened), `.env.example`, systemd example, deployment guide.
+
+### Phase 5 — Complete agent
+- Multi-page Dari PDF with embedded Noto Naskh Arabic (SIL OFL 1.1),
+  RTL shaping, extractable text.
+- Structured PubMed / Crossref / Europe PMC search with DOI/PMID
+  citations, no API key, SSRF-guarded.
+- Multi-page Dari RTL static sites; Word headings/tables/RTL;
+  multi-sheet Excel; read-only GitHub issues/PR/checks; QA compile
+  check; offline end-to-end demo (`examples/phase5_demo.py`).
+
+### Phase 4 — Autonomous work tools
+- Guarded HTTPS research with citations; static site builder;
+  approval-gated code patching with diff preview; Word/PDF/Excel
+  generation (stdlib only); GitHub status + approval-gated writes;
+  fixed-command QA runs; publish-intent tool that refuses without
+  explicit approval and publishes nothing by default.
+- No delete tool, no merge tool, no tool that spends money.
+
+### Phase 3 — Security and privacy audit
+- Optional authenticated encryption of stored task/memory text;
+  `project_id` isolation; atomic single-use approvals; agent
+  file-write limits; project memory never injected into
+  dermatology-education tasks; prompt-injection labeling; wider
+  privacy/secret patterns; HTTP security headers; secure delete.
+
+### Phase 2 — Multi-agent workflow
+- Deterministic planner, specialist agents, task tracking, SQLite
+  project memory, per-agent tool permissions, expiring single-use
+  human approvals, QA gate, authenticated `/v2` APIs.
+
+### Phase 1 — Core agent service
+- Dermatology education endpoint with emergency-phrase screening,
+  no-diagnosis/no-prescription instructions, heuristic output filter,
+  clinician disclaimer; bearer auth; hardened Docker image; CI.
