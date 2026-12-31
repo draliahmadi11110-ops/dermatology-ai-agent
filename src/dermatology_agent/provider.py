@@ -7,6 +7,7 @@ from urllib.request import Request, urlopen
 from .errors import ProviderTimeout, ProviderUnavailable
 
 logger = logging.getLogger(__name__)
+MAX_PROVIDER_RESPONSE_BYTES = 1_000_000
 
 
 class ChatCompletionsProvider:
@@ -32,6 +33,7 @@ class ChatCompletionsProvider:
                     {"role": "user", "content": question},
                 ],
                 "temperature": 0.2,
+                "max_tokens": 800,
             }
         ).encode("utf-8")
         request = Request(
@@ -46,7 +48,12 @@ class ChatCompletionsProvider:
 
         try:
             with urlopen(request, timeout=self.timeout_seconds) as response:
-                payload = json.loads(response.read().decode("utf-8"))
+                response_body = response.read(MAX_PROVIDER_RESPONSE_BYTES + 1)
+                if len(response_body) > MAX_PROVIDER_RESPONSE_BYTES:
+                    raise ProviderUnavailable(
+                        "The model provider response was too large"
+                    )
+                payload = json.loads(response_body.decode("utf-8"))
         except (TimeoutError, socket.timeout) as error:
             raise ProviderTimeout("The model provider timed out") from error
         except HTTPError as error:

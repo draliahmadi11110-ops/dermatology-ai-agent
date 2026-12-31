@@ -1,8 +1,9 @@
 import json
 import unittest
+from urllib.error import HTTPError
 from unittest.mock import patch
 
-from dermatology_agent.errors import ProviderUnavailable
+from dermatology_agent.errors import ProviderTimeout, ProviderUnavailable
 from dermatology_agent.provider import ChatCompletionsProvider
 
 
@@ -16,8 +17,8 @@ class FakeResponse:
     def __exit__(self, *args):
         return None
 
-    def read(self) -> bytes:
-        return self.payload
+    def read(self, size: int = -1) -> bytes:
+        return self.payload if size < 0 else self.payload[:size]
 
 
 class ProviderTests(unittest.TestCase):
@@ -33,7 +34,10 @@ class ProviderTests(unittest.TestCase):
             api_key="test-key",
         )
 
-        with patch("dermatology_agent.provider.urlopen", return_value=response) as open_url:
+        with patch(
+            "dermatology_agent.provider.urlopen",
+            return_value=response,
+        ) as open_url:
             answer = provider.complete(system_prompt="Be cautious.", question="Dry skin?")
 
         self.assertEqual(answer, "General information.")
@@ -49,6 +53,7 @@ class ProviderTests(unittest.TestCase):
                     {"role": "user", "content": "Dry skin?"},
                 ],
                 "temperature": 0.2,
+                "max_tokens": 800,
             },
         )
 
@@ -66,6 +71,68 @@ class ProviderTests(unittest.TestCase):
             with self.assertRaises(ProviderUnavailable):
                 provider.complete(system_prompt="Be cautious.", question="Dry skin?")
 
+    def test_oversized_provider_response_is_rejected(self) -> None:
+        provider = ChatCompletionsProvider(
+            base_url="https://example.test/v1",
+            model="test-model",
+            api_key="test-key",
+        )
+
+        with (
+            patch("dermatology_agent.provider.MAX_PROVIDER_RESPONSE_BYTES", 4),
+            patch(
+                "dermatology_agent.provider.urlopen",
+                return_value=FakeResponse(b"12345"),
+            ),
+        ):
+            with self.assertRaises(ProviderUnavailable):
+                provider.complete(system_prompt="Be cautious.", question="Dry skin?")
+
+    def test_provider_timeout_is_translated(self) -> None:
+        provider = ChatCompletionsProvider(
+            base_url="https://example.test/v1",
+            model="test-model",
+            api_key="test-key",
+        )
+
+        with patch(
+            "dermatology_agent.provider.urlopen",
+            side_effect=TimeoutError(),
+        ):
+            with self.assertRaises(ProviderTimeout):
+                provider.complete(system_prompt="Be cautious.", question="Dry skin?")
+
+    def test_provider_http_error_is_translated(self) -> None:
+        provider = ChatCompletionsProvider(
+            base_url="https://example.test/v1",
+            model="test-model",
+            api_key="test-key",
+        )
+        error = HTTPError(
+            "https://example.test/v1/chat/completions",
+            503,
+            "Service Unavailable",
+            hdrs=None,
+            fp=None,
+        )
+
+        with patch("dermatology_agent.provider.urlopen", side_effect=error):
+            with self.assertRaises(ProviderUnavailable):
+                provider.complete(system_prompt="Be cautious.", question="Dry skin?")
+
+    def test_malformed_provider_json_is_rejected(self) -> None:
+        provider = ChatCompletionsProvider(
+            base_url="https://example.test/v1",
+            model="test-model",
+            api_key="test-key",
+        )
+
+        with patch(
+            "dermatology_agent.provider.urlopen",
+            return_value=FakeResponse(b"{invalid"),
+        ):
+            with self.assertRaises(ProviderUnavailable):
+                provider.complete(system_prompt="Be cautious.", question="Dry skin?")
 
 if __name__ == "__main__":
     unittest.main()

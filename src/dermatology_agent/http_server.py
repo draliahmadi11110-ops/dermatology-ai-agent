@@ -1,11 +1,13 @@
+import hmac
 import json
 import logging
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import BoundedSemaphore
 from typing import Any
 
 from .agent import DermatologyEducationAgent
-from .config import Settings
+from .config import ConfigurationError, Settings
 from .errors import ProviderNotConfigured, ProviderTimeout, ProviderUnavailable
 from .provider import ChatCompletionsProvider
 
@@ -13,7 +15,42 @@ logger = logging.getLogger(__name__)
 MAX_QUESTION_LENGTH = 4_000
 
 
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        request_handler: type[BaseHTTPRequestHandler],
+        *,
+        max_workers: int = 32,
+        client_read_timeout_seconds: int = 10,
+    ) -> None:
+        self._worker_slots = BoundedSemaphore(max_workers)
+        self._client_read_timeout_seconds = client_read_timeout_seconds
+        super().__init__(server_address, request_handler)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._worker_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            request.settimeout(self._client_read_timeout_seconds)
+            super().process_request(request, client_address)
+        except Exception:
+            self._worker_slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_slots.release()
+
+
 def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
+    if len(settings.service_api_key) < 32:
+        raise ConfigurationError(
+            "A service API key of at least 32 characters is required"
+        )
     provider = (
         ChatCompletionsProvider(
             base_url=settings.base_url,
@@ -46,6 +83,22 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                 self._send_json(
                     HTTPStatus.NOT_FOUND,
                     {"error": {"code": "not_found", "message": "Route not found"}},
+                )
+                return
+            if not self._is_authorized():
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {
+                        "error": {
+                            "code": "unauthorized",
+                            "message": "A valid bearer token is required",
+                        }
+                    },
+                    headers={
+                        "WWW-Authenticate": "Bearer",
+                        "Connection": "close",
+                    },
                 )
                 return
             if self.headers.get_content_type() != "application/json":
@@ -179,14 +232,37 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
             )
 
         def log_message(self, format_string: str, *args: Any) -> None:
-            logger.info("HTTP %s - %s", self.client_address[0], format_string % args)
+            logger.info("HTTP request handling event")
 
-        def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
+        def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+            logger.info("HTTP method=%s status=%s", self.command or "-", code)
+
+        def _is_authorized(self) -> bool:
+            scheme, separator, token = self.headers.get(
+                "Authorization", ""
+            ).partition(" ")
+            return (
+                scheme.casefold() == "bearer"
+                and bool(separator)
+                and hmac.compare_digest(
+                    token.encode("utf-8"),
+                    settings.service_api_key.encode("utf-8"),
+                )
+            )
+
+        def _send_json(
+            self,
+            status: HTTPStatus,
+            payload: dict[str, Any],
+            headers: dict[str, str] | None = None,
+        ) -> None:
             encoded = json.dumps(payload).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(encoded)))
             self.send_header("Cache-Control", "no-store")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(encoded)
 
@@ -198,7 +274,7 @@ def serve(settings: Settings) -> None:
         level=getattr(logging, settings.log_level),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    server = ThreadingHTTPServer(
+    server = BoundedThreadingHTTPServer(
         (settings.host, settings.port),
         make_handler(settings),
     )

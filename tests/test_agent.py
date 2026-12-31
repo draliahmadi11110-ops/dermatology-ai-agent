@@ -2,7 +2,11 @@ import unittest
 
 from dermatology_agent.agent import DermatologyEducationAgent, SYSTEM_PROMPT
 from dermatology_agent.errors import ProviderNotConfigured
-from dermatology_agent.safety import DISCLAIMER, EMERGENCY_RESPONSE
+from dermatology_agent.safety import (
+    DISCLAIMER,
+    EMERGENCY_RESPONSE,
+    SAFE_RESPONSE_FALLBACK,
+)
 
 
 class FakeProvider:
@@ -50,6 +54,44 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(result.response.startswith(EMERGENCY_RESPONSE))
         self.assertTrue(result.response.endswith(DISCLAIMER))
         self.assertEqual(result.safety_level, "emergency_guidance")
+
+    def test_negated_emergency_phrase_does_not_short_circuit(self) -> None:
+        provider = FakeProvider()
+        result = DermatologyEducationAgent(provider).consult(
+            "I do not have trouble breathing"
+        )
+
+        self.assertEqual(result.safety_level, "general_information")
+        self.assertEqual(len(provider.calls), 1)
+
+    def test_unrelated_negation_does_not_hide_emergency_phrase(self) -> None:
+        result = DermatologyEducationAgent(None).consult(
+            "No fever, but I have trouble breathing"
+        )
+
+        self.assertEqual(result.safety_level, "emergency_guidance")
+
+    def test_model_diagnosis_is_replaced_with_safe_fallback(self) -> None:
+        provider = FakeProvider("You probably have eczema.")
+        result = DermatologyEducationAgent(provider).consult("What is this rash?")
+
+        self.assertEqual(result.safety_level, "safety_fallback")
+        self.assertTrue(result.response.startswith(SAFE_RESPONSE_FALLBACK))
+        self.assertNotIn("eczema", result.response)
+
+    def test_personalized_diagnosis_variant_is_replaced(self) -> None:
+        provider = FakeProvider("Your rash is eczema.")
+        result = DermatologyEducationAgent(provider).consult("What is this rash?")
+
+        self.assertEqual(result.safety_level, "safety_fallback")
+        self.assertNotIn("eczema", result.response)
+
+    def test_medication_dosage_is_replaced_with_safe_fallback(self) -> None:
+        provider = FakeProvider("Apply hydrocortisone 20 mg twice daily.")
+        result = DermatologyEducationAgent(provider).consult("What should I use?")
+
+        self.assertEqual(result.safety_level, "safety_fallback")
+        self.assertTrue(result.response.startswith(SAFE_RESPONSE_FALLBACK))
 
 
 if __name__ == "__main__":

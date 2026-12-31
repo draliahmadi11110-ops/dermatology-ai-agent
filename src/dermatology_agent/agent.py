@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from .errors import ProviderNotConfigured
 from .provider import ChatCompletionsProvider
-from .safety import add_disclaimer, assess_question
+from .safety import add_disclaimer, assess_question, filter_model_response
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +48,15 @@ class DermatologyEducationAgent:
             system_prompt=SYSTEM_PROMPT,
             question=question,
         )
+        filtered_response = filter_model_response(response)
+        blocked = filtered_response != response
+        if blocked:
+            logger.warning(
+                "Model response blocked by safety filter for request %s",
+                request_id,
+            )
         return Consultation(
             request_id=request_id,
-            response=add_disclaimer(response),
-            safety_level="general_information",
+            response=add_disclaimer(filtered_response),
+            safety_level="safety_fallback" if blocked else "general_information",
         )

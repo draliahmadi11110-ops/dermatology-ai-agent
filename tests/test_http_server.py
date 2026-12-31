@@ -2,19 +2,26 @@ import http.client
 import json
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 
 from dermatology_agent.config import Settings
-from dermatology_agent.http_server import make_handler
+from dermatology_agent.http_server import BoundedThreadingHTTPServer, make_handler
 from dermatology_agent.safety import DISCLAIMER, EMERGENCY_RESPONSE
 
 
 class HttpServerTests(unittest.TestCase):
+    service_api_key = "test-service-key-" + "x" * 32
+
     @classmethod
     def setUpClass(cls) -> None:
-        cls.server = ThreadingHTTPServer(
+        cls.server = BoundedThreadingHTTPServer(
             ("127.0.0.1", 0),
-            make_handler(Settings(host="127.0.0.1", port=0)),
+            make_handler(
+                Settings(
+                    host="127.0.0.1",
+                    port=0,
+                    service_api_key=cls.service_api_key,
+                )
+            ),
         )
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -25,13 +32,23 @@ class HttpServerTests(unittest.TestCase):
         cls.server.server_close()
         cls.thread.join(timeout=2)
 
-    def request(self, method: str, path: str, body: bytes = b"", content_type: str = "application/json"):
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: bytes = b"",
+        content_type: str = "application/json",
+        authorized: bool = True,
+    ):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+        headers = {"Content-Type": content_type} if method == "POST" else {}
+        if method == "POST" and authorized:
+            headers["Authorization"] = f"Bearer {self.service_api_key}"
         connection.request(
             method,
             path,
             body=body,
-            headers={"Content-Type": content_type} if method == "POST" else {},
+            headers=headers,
         )
         response = connection.getresponse()
         payload = response.read()
@@ -67,6 +84,37 @@ class HttpServerTests(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertEqual(payload["error"]["code"], "model_not_configured")
 
+    def test_consultation_without_authentication_is_rejected(self) -> None:
+        status, payload = self.request(
+            "POST",
+            "/v1/consultations",
+            json.dumps({"question": "I have trouble breathing"}).encode(),
+            authorized=False,
+        )
+
+        self.assertEqual(status, 401)
+        self.assertEqual(payload["error"]["code"], "unauthorized")
+
+    def test_oversized_request_is_rejected(self) -> None:
+        status, payload = self.request(
+            "POST",
+            "/v1/consultations",
+            json.dumps({"question": "x" * 20_000}).encode(),
+        )
+
+        self.assertEqual(status, 413)
+        self.assertEqual(payload["error"]["code"], "request_too_large")
+
+    def test_question_over_character_limit_is_rejected(self) -> None:
+        status, payload = self.request(
+            "POST",
+            "/v1/consultations",
+            json.dumps({"question": "x" * 4_001}).encode(),
+        )
+
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["code"], "question_too_long")
+
     def test_non_json_request_is_rejected(self) -> None:
         status, payload = self.request(
             "POST",
@@ -87,6 +135,16 @@ class HttpServerTests(unittest.TestCase):
 
         self.assertEqual(status, 400)
         self.assertEqual(payload["error"]["code"], "invalid_request")
+
+    def test_malformed_json_is_rejected(self) -> None:
+        status, payload = self.request(
+            "POST",
+            "/v1/consultations",
+            b"{invalid",
+        )
+
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["code"], "invalid_json")
 
 
 if __name__ == "__main__":

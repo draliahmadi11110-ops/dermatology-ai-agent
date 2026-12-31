@@ -1,3 +1,4 @@
+import ipaddress
 import os
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -22,9 +23,10 @@ def _integer_env(name: str, default: int, minimum: int, maximum: int) -> int:
 
 @dataclass(frozen=True)
 class Settings:
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"
     port: int = 8000
     api_key: str = ""
+    service_api_key: str = ""
     base_url: str = "https://api.openai.com/v1"
     model: str = "gpt-4o-mini"
     timeout_seconds: int = 20
@@ -39,6 +41,24 @@ class Settings:
             raise ConfigurationError(
                 "DERMATOLOGY_AGENT_BASE_URL must be an absolute HTTP(S) URL"
             )
+        if (
+            parsed_url.username
+            or parsed_url.password
+            or parsed_url.query
+            or parsed_url.fragment
+        ):
+            raise ConfigurationError(
+                "DERMATOLOGY_AGENT_BASE_URL cannot contain credentials, query, or fragment"
+            )
+        if parsed_url.scheme == "http":
+            try:
+                is_loopback = ipaddress.ip_address(parsed_url.hostname or "").is_loopback
+            except ValueError:
+                is_loopback = parsed_url.hostname == "localhost"
+            if not is_loopback:
+                raise ConfigurationError(
+                    "DERMATOLOGY_AGENT_BASE_URL must use HTTPS except for loopback providers"
+                )
 
         log_level = os.getenv("DERMATOLOGY_AGENT_LOG_LEVEL", cls.log_level).upper()
         if log_level not in {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}:
@@ -46,10 +66,17 @@ class Settings:
                 "DERMATOLOGY_AGENT_LOG_LEVEL must be a standard logging level"
             )
 
+        service_api_key = os.getenv("DERMATOLOGY_AGENT_SERVICE_API_KEY", "")
+        if len(service_api_key) < 32:
+            raise ConfigurationError(
+                "DERMATOLOGY_AGENT_SERVICE_API_KEY must contain at least 32 characters"
+            )
+
         return cls(
             host=os.getenv("DERMATOLOGY_AGENT_HOST", cls.host),
             port=_integer_env("DERMATOLOGY_AGENT_PORT", cls.port, 1, 65_535),
             api_key=os.getenv("DERMATOLOGY_AGENT_API_KEY", ""),
+            service_api_key=service_api_key,
             base_url=base_url,
             model=os.getenv("DERMATOLOGY_AGENT_MODEL", cls.model),
             timeout_seconds=_integer_env(
