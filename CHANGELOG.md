@@ -1,5 +1,12 @@
 # Changelog — تاریخچهٔ تغییرات
 
+## 1.4.0 — 2026-12-31
+
+Full article + Dari translation download per research result in the online
+PWA: open-access full text via Europe PMC / PMC OA / Unpaywall (paywalls
+never bypassed; abstract document with Dari notice otherwise) and in-app
+Dari translation Word download.
+
 ## 1.3.0 — 2026-12-31
 
 Content standards: evidence classification/ranking, Vancouver citations
