@@ -1,0 +1,27 @@
+# Render free-tier blueprint for the full Python agent.
+# One-click: Render Dashboard -> New -> Blueprint -> connect this repo.
+# Free web services sleep after inactivity and have an ephemeral disk,
+# so SQLite memory/workspace files do not persist across restarts.
+# Set every secret in the Render dashboard; never commit real keys.
+services:
+  - type: web
+    name: dermatology-ai-agent
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: DERMATOLOGY_AGENT_HOST
+        value: 0.0.0.0
+      # Render injects PORT; the agent reads DERMATOLOGY_AGENT_PORT.
+      # If the assigned port differs, set DERMATOLOGY_AGENT_PORT to match.
+      - key: DERMATOLOGY_AGENT_PORT
+        value: "10000"
+      - key: DERMATOLOGY_AGENT_SERVICE_API_KEY
+        sync: false
+      - key: DERMATOLOGY_AGENT_APPROVAL_API_KEY
+        sync: false
+      - key: DERMATOLOGY_AGENT_API_KEY
+        sync: false
+      - key: DERMATOLOGY_AGENT_MEMORY_ENCRYPTION_KEY
+        sync: false
