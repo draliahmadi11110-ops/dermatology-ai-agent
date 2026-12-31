@@ -1,0 +1,65 @@
+import os
+from dataclasses import dataclass
+from urllib.parse import urlparse
+
+
+class ConfigurationError(ValueError):
+    """Raised when an environment setting is invalid."""
+
+
+def _integer_env(name: str, default: int, minimum: int, maximum: int) -> int:
+    raw_value = os.getenv(name)
+    if raw_value is None:
+        return default
+    try:
+        value = int(raw_value)
+    except ValueError as error:
+        raise ConfigurationError(f"{name} must be an integer") from error
+    if not minimum <= value <= maximum:
+        raise ConfigurationError(f"{name} must be between {minimum} and {maximum}")
+    return value
+
+
+@dataclass(frozen=True)
+class Settings:
+    host: str = "0.0.0.0"
+    port: int = 8000
+    api_key: str = ""
+    base_url: str = "https://api.openai.com/v1"
+    model: str = "gpt-4o-mini"
+    timeout_seconds: int = 20
+    max_request_bytes: int = 16_384
+    log_level: str = "INFO"
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        base_url = os.getenv("DERMATOLOGY_AGENT_BASE_URL", cls.base_url).rstrip("/")
+        parsed_url = urlparse(base_url)
+        if parsed_url.scheme not in {"https", "http"} or not parsed_url.netloc:
+            raise ConfigurationError(
+                "DERMATOLOGY_AGENT_BASE_URL must be an absolute HTTP(S) URL"
+            )
+
+        log_level = os.getenv("DERMATOLOGY_AGENT_LOG_LEVEL", cls.log_level).upper()
+        if log_level not in {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}:
+            raise ConfigurationError(
+                "DERMATOLOGY_AGENT_LOG_LEVEL must be a standard logging level"
+            )
+
+        return cls(
+            host=os.getenv("DERMATOLOGY_AGENT_HOST", cls.host),
+            port=_integer_env("DERMATOLOGY_AGENT_PORT", cls.port, 1, 65_535),
+            api_key=os.getenv("DERMATOLOGY_AGENT_API_KEY", ""),
+            base_url=base_url,
+            model=os.getenv("DERMATOLOGY_AGENT_MODEL", cls.model),
+            timeout_seconds=_integer_env(
+                "DERMATOLOGY_AGENT_TIMEOUT_SECONDS", cls.timeout_seconds, 1, 120
+            ),
+            max_request_bytes=_integer_env(
+                "DERMATOLOGY_AGENT_MAX_REQUEST_BYTES",
+                cls.max_request_bytes,
+                1,
+                1_048_576,
+            ),
+            log_level=log_level,
+        )
