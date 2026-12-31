@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .agent import DermatologyEducationAgent
 from .dashboard import DASHBOARD_HTML
+from .pwa import ICON_ROUTES, MANIFEST_JSON, OFFLINE_HTML, SERVICE_WORKER_JS, icon_png
 from .config import ConfigurationError, Settings
 from .errors import ProviderNotConfigured, ProviderTimeout, ProviderUnavailable
 from .multiagent.contracts import (
@@ -125,6 +126,32 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             if self.path in {"/", "/dashboard"}:
                 self._send_html(DASHBOARD_HTML)
+                return
+            if self.path == "/offline":
+                self._send_html(OFFLINE_HTML)
+                return
+            if self.path == "/manifest.webmanifest":
+                self._send_bytes(
+                    MANIFEST_JSON.encode("utf-8"),
+                    "application/manifest+json; charset=utf-8",
+                    "public, max-age=3600",
+                )
+                return
+            if self.path == "/sw.js":
+                self._send_bytes(
+                    SERVICE_WORKER_JS.encode("utf-8"),
+                    "application/javascript; charset=utf-8",
+                    "no-cache",
+                    extra_headers={"Service-Worker-Allowed": "/"},
+                )
+                return
+            if self.path in ICON_ROUTES:
+                size, maskable = ICON_ROUTES[self.path]
+                self._send_bytes(
+                    icon_png(size, maskable),
+                    "image/png",
+                    "public, max-age=86400",
+                )
                 return
             if self.path == "/health":
                 self._send_json(
@@ -693,12 +720,33 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'unsafe-inline'; "
                 "style-src 'unsafe-inline'; connect-src 'self'; "
+                "img-src 'self'; manifest-src 'self'; worker-src 'self'; "
                 "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             )
             self.send_header(
                 "Permissions-Policy",
                 "camera=(), microphone=(), geolocation=()",
             )
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def _send_bytes(
+            self,
+            encoded: bytes,
+            content_type: str,
+            cache_control: str,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "default-src 'none'")
+            for name, value in (extra_headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(encoded)
 

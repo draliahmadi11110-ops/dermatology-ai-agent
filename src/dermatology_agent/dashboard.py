@@ -14,6 +14,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0f2a43">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="ایجنت درماتولوژی">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
 <title>داشبورد ایجنت درماتولوژی | Dermatology Agent Dashboard</title>
 <style>
 :root{color-scheme:light dark;--bg:#0f2a43;--card:#ffffff;--ink:#14202b;--muted:#5b6b7a;--accent:#0e7c86;--warn:#b3261e;--ok:#1b7a43}
@@ -42,7 +50,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:rgba(127,127,127,.12)
 <body>
 <header>
 <div><h1 id="t-title"></h1><p id="t-subtitle"></p></div>
-<button id="lang-toggle" class="secondary" type="button"></button>
+<span><button id="install" type="button" hidden></button>
+<button id="lang-toggle" class="secondary" type="button"></button></span>
 </header>
 <main>
 <section class="card">
@@ -57,6 +66,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:rgba(127,127,127,.12)
 <button id="forget" class="secondary" type="button"></button>
 <p id="message" role="status"></p>
 <p class="muted" id="t-key-note"></p>
+<p class="muted" id="t-ios-note"></p>
 </section>
 <section class="card"><h2 id="t-status"></h2><div class="grid" id="stats"></div>
 <p class="muted" id="qa-note"></p></section>
@@ -81,7 +91,8 @@ const STR = {
  failed:"درخواست ناموفق بود؛ کلیدها را بررسی کنید.",decided:"تصمیم ثبت شد.",
  pendingApprovals:"تأیید در انتظار",memoryItems:"مورد حافظه",projects:"پروژه",
  model:"مدل پیکربندی شده",yes:"بله",no:"نه",needsApproval:"نیازمند تأیید",readOnly:"خواندنی",
- expires:"انقضا",agents:"ایجنت‌های مجاز"},
+ expires:"انقضا",agents:"ایجنت‌های مجاز",install:"نصب اپ روی موبایل",
+ iosNote:"در آیفون: در Safari دکمهٔ Share و سپس Add to Home Screen را بزنید."},
  en:{title:"Dermatology Agent Dashboard",subtitle:"Agent status, tasks, approvals and project memory",toggle:"دری",
  connect:"Connect",serviceKey:"Service API key",approvalKey:"Approval API key",
  project:"Project ID",load:"Load status",forget:"Clear keys from this page",
@@ -92,7 +103,8 @@ const STR = {
  failed:"Request failed; check the keys.",decided:"Decision recorded.",
  pendingApprovals:"Pending approvals",memoryItems:"Memory items",projects:"Projects",
  model:"Model configured",yes:"Yes",no:"No",needsApproval:"Needs approval",readOnly:"Read-only",
- expires:"Expires",agents:"Allowed agents"}
+ expires:"Expires",agents:"Allowed agents",install:"Install app",
+ iosNote:"On iPhone: in Safari tap Share, then Add to Home Screen."}
 };
 const $ = id => document.getElementById(id);
 function applyLang(){
@@ -107,6 +119,7 @@ function applyLang(){
   $("t-status").textContent = s.status; $("t-approvals").textContent = s.approvals;
   $("t-tasks").textContent = s.tasks; $("t-memory").textContent = s.memory;
   $("t-tools").textContent = s.tools;
+  $("install").textContent = s.install; $("t-ios-note").textContent = s.iosNote;
 }
 function message(text, isError){
   const el = $("message"); el.textContent = text; el.className = isError ? "err" : "";
@@ -224,6 +237,24 @@ $("lang-toggle").addEventListener("click", () => {
   lang = lang === "fa" ? "en" : "fa"; applyLang();
 });
 applyLang();
+// PWA: install prompt (shown only when the browser offers it) and the
+// service worker, which caches the app shell only, never API data.
+let deferredInstall = null;
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault(); deferredInstall = event; $("install").hidden = false;
+});
+$("install").addEventListener("click", async () => {
+  if(!deferredInstall) return;
+  deferredInstall.prompt();
+  await deferredInstall.userChoice;
+  deferredInstall = null; $("install").hidden = true;
+});
+window.addEventListener("appinstalled", () => { $("install").hidden = true; });
+if("serviceWorker" in navigator){
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}
 </script>
 </body>
 </html>

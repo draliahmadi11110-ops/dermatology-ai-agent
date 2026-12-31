@@ -1,4 +1,4 @@
-# Dermatology Education Agent — ایجنت آموزشی درماتولوژی (نسخهٔ ۱.۰.۰)
+# Dermatology Education Agent — ایجنت آموزشی درماتولوژی (نسخهٔ ۱.۱.۰)
 
 ## خلاصه به دری
 
@@ -19,7 +19,7 @@ Word، PDF دری و Excel تولید کند، وضعیت GitHub را بخوان
 
 **محدودیت:** فیلترهای پزشکی heuristic و ناقص‌اند؛ سیستم برای آموزش،
 تحقیق و کار پروژه است، نه تصمیم بالینی بدون نظارت پزشک. جزئیات:
-[یادداشت نسخهٔ ۱.۰.۰](docs/release-1.0.0.md) و
+[اپ موبایل (PWA)](docs/phase-8-pwa.md)، [یادداشت نسخهٔ ۱.۰.۰](docs/release-1.0.0.md) و
 [تاریخچهٔ تغییرات](CHANGELOG.md).
 
 A self-hostable HTTP service for general skin-health education, plus a Phase 2 multi-agent project workflow using an OpenAI-compatible chat-completions API. The dermatology endpoint checks a limited set of emergency phrases before contacting the model, instructs the model not to diagnose or prescribe, screens generated text for common direct diagnosis and medication patterns, and adds a clinician-care disclaimer to every response.
