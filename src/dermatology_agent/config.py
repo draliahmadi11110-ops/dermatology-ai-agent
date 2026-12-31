@@ -37,6 +37,8 @@ class Settings:
     memory_path: str = "./data/project-memory.sqlite3"
     memory_encryption_key: str | None = None
     workspace_path: str = "./workspace"
+    github_token: str | None = None
+    research_allowed_hosts: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -111,6 +113,22 @@ class Settings:
                     "Memory encryption key must differ from all API keys"
                 )
 
+        github_token = os.getenv("DERMATOLOGY_AGENT_GITHUB_TOKEN") or None
+        if github_token and any(
+            hmac.compare_digest(github_token, other)
+            for other in (service_api_key, approval_api_key, provider_api_key or "")
+            if other
+        ):
+            raise ConfigurationError("GitHub token must differ from all API keys")
+        raw_hosts = os.getenv("DERMATOLOGY_AGENT_RESEARCH_ALLOWED_HOSTS", "")
+        research_allowed_hosts = tuple(
+            host.strip().casefold() for host in raw_hosts.split(",") if host.strip()
+        )
+        for host in research_allowed_hosts:
+            if not all(part.isalnum() or part == "-" for part in host.split(".")) or "." not in host:
+                raise ConfigurationError(
+                    "DERMATOLOGY_AGENT_RESEARCH_ALLOWED_HOSTS must list hostnames"
+                )
         return cls(
             host=os.getenv("DERMATOLOGY_AGENT_HOST", cls.host),
             port=_integer_env("DERMATOLOGY_AGENT_PORT", cls.port, 1, 65_535),
@@ -136,4 +154,6 @@ class Settings:
                 "DERMATOLOGY_AGENT_WORKSPACE_PATH", cls.workspace_path
             ),
             memory_encryption_key=memory_encryption_key,
+            github_token=github_token,
+            research_allowed_hosts=research_allowed_hosts,
         )

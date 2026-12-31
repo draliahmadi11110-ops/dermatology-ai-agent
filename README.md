@@ -63,7 +63,7 @@ The agent is stateless: it does not retain conversation history. Application log
 
 ## Phase 2 multi-agent workflow
 
-Phase 2 adds authenticated `/v2` task, approval, and project-memory endpoints. The deterministic planner dispatches structured task messages to specialist agents, stores task plans and step status in SQLite, and runs a heuristic QA check before completing a task. Emergency phrase matches route through the dermatology safety response before any provider call, including multi-agent tasks. Research has model knowledge and supplied task context only; there is no web search or external retrieval. File writes and project-memory writes pause for approval and require the separate approval bearer token.
+Phase 2 adds authenticated `/v2` task, approval, and project-memory endpoints. The deterministic planner dispatches structured task messages to specialist agents, stores task plans and step status in SQLite, and runs a heuristic QA check before completing a task. Emergency phrase matches route through the dermatology safety response before any provider call, including multi-agent tasks. Research uses model knowledge, supplied task context, and (Phase 4) cited sources fetched by the guarded `research.fetch` tool. File writes and project-memory writes pause for approval and require the separate approval bearer token.
 
 Example task request:
 
@@ -96,6 +96,22 @@ The service key protects `GET /v2/tasks/{id}`, `DELETE /v2/tasks/{id}`, `GET /v2
 
 Task history and project memory are stored in a local SQLite database with owner-only file and directory permissions on POSIX systems. Set `DERMATOLOGY_AGENT_MEMORY_ENCRYPTION_KEY` (at least 32 characters, different from every API key) to encrypt stored goal, context, output, approval-argument and memory text at rest with authenticated encryption; ids, kinds, statuses and timestamps remain plaintext metadata, and rows written before the key was set remain plaintext until rewritten. Without that key the database text is **not encrypted**. Keep the key in a secret manager: losing it makes encrypted rows unreadable. Do not submit protected health information, personal identifiers, or secrets. Tasks and memory are scoped by `project_id` (default `default`; `GET /v2/memory?project_id=...`), and project memory is never injected into dermatology-education tasks. Access to the service and approval keys is still shared by all holders; the MVP does not provide per-user authorization, retention scheduling, or audit identities, so `project_id` is data separation, not a security boundary against key holders. Agent outputs, QA, privacy checks, and approval workflows are safeguards, not guarantees of factuality or safety. Review all outputs and sensitive operations.
 
+## Phase 4 autonomous work tools
+
+Phase 4 adds real work tools to the approval-gated registry: guarded HTTPS
+research/source search with citations, a static website/app scaffold builder,
+approval-gated code patching with diff preview, Word/PDF/Excel generation
+(stdlib only), GitHub status plus approval-gated issue/PR/comment writes,
+fixed-command QA test runs, and a publish-intent tool that refuses to run
+without explicit human approval and publishes nothing externally by default.
+There is no delete tool, no merge tool, and no tool that spends money. The
+dermatology-education agent cannot use any of these tools. Full capability
+and control-boundary documentation (Dari + English):
+[docs/phase-4-autonomous-tools.md](docs/phase-4-autonomous-tools.md).
+Optional environment settings: `DERMATOLOGY_AGENT_GITHUB_TOKEN` (approved
+GitHub writes only) and `DERMATOLOGY_AGENT_RESEARCH_ALLOWED_HOSTS`.
+
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -113,6 +129,8 @@ Task history and project memory are stored in a local SQLite database with owner
 | `DERMATOLOGY_AGENT_MEMORY_PATH` | `./data/project-memory.sqlite3` | SQLite task and project-memory database; parent directory must be owner-only on POSIX |
 | `DERMATOLOGY_AGENT_WORKSPACE_PATH` | `./workspace` | Root directory for approved agent file writes (.md/.txt/.json/.csv only; must not contain the memory database) |
 | `DERMATOLOGY_AGENT_MEMORY_ENCRYPTION_KEY` | unset | Optional at-rest encryption key for stored task/memory text (at least 32 characters) |
+| `DERMATOLOGY_AGENT_GITHUB_TOKEN` | unset | Optional token for approved GitHub writes; read from environment only, never stored or logged |
+| `DERMATOLOGY_AGENT_RESEARCH_ALLOWED_HOSTS` | unset | Optional comma-separated hostname allowlist for research fetches |
 
 Use HTTPS for remote provider endpoints; plain HTTP is accepted only for loopback providers. Keep provider, service, and approval keys in a secret manager or environment injection, never in source control. The server limits request workers and client read time, but it does not terminate TLS or provide rate limiting; terminate HTTPS and apply rate limits at a trusted reverse proxy before exposing it to untrusted networks. Review the provider's data handling terms before sending any task or health information.
 

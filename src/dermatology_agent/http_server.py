@@ -94,6 +94,8 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
         provider=provider,
         store=store,
         workspace=settings.workspace_path,
+        github_token=settings.github_token,
+        research_allowed_hosts=settings.research_allowed_hosts,
     )
 
     class RequestHandler(BaseHTTPRequestHandler):
