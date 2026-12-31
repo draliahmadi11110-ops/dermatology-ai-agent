@@ -39,11 +39,14 @@ class HttpServerTests(unittest.TestCase):
         body: bytes = b"",
         content_type: str = "application/json",
         authorized: bool = True,
+        auth_token: str | None = None,
     ):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
         headers = {"Content-Type": content_type} if method == "POST" else {}
         if method == "POST" and authorized:
-            headers["Authorization"] = f"Bearer {self.service_api_key}"
+            headers["Authorization"] = (
+                f"Bearer {auth_token or self.service_api_key}"
+            )
         connection.request(
             method,
             path,
@@ -94,6 +97,34 @@ class HttpServerTests(unittest.TestCase):
 
         self.assertEqual(status, 401)
         self.assertEqual(payload["error"]["code"], "unauthorized")
+
+    def test_consultation_with_invalid_bearer_token_is_rejected(self) -> None:
+        status, payload = self.request(
+            "POST",
+            "/v1/consultations",
+            json.dumps({"question": "What causes dry skin?"}).encode(),
+            auth_token="invalid-token",
+        )
+
+        self.assertEqual(status, 401)
+        self.assertEqual(payload["error"]["code"], "unauthorized")
+
+    def test_logs_exclude_token_question_and_query_string(self) -> None:
+        sensitive_question = "Patient PHI marker: test-person-39182"
+        sensitive_query = "secret-query-marker"
+
+        with self.assertLogs("dermatology_agent.http_server", level="INFO") as captured:
+            self.request(
+                "POST",
+                "/v1/consultations",
+                json.dumps({"question": sensitive_question}).encode(),
+            )
+            self.request("GET", f"/health?token={sensitive_query}")
+
+        logs = "\n".join(captured.output)
+        self.assertNotIn(sensitive_question, logs)
+        self.assertNotIn(self.service_api_key, logs)
+        self.assertNotIn(sensitive_query, logs)
 
     def test_oversized_request_is_rejected(self) -> None:
         status, payload = self.request(

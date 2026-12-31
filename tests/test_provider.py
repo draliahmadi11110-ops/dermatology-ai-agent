@@ -116,9 +116,17 @@ class ProviderTests(unittest.TestCase):
             fp=None,
         )
 
-        with patch("dermatology_agent.provider.urlopen", side_effect=error):
-            with self.assertRaises(ProviderUnavailable):
-                provider.complete(system_prompt="Be cautious.", question="Dry skin?")
+        with self.assertLogs("dermatology_agent.provider", level="WARNING") as captured:
+            with patch("dermatology_agent.provider.urlopen", side_effect=error):
+                with self.assertRaises(ProviderUnavailable):
+                    provider.complete(
+                        system_prompt="Be cautious.",
+                        question="patient-sensitive-question",
+                    )
+
+        logs = "\n".join(captured.output)
+        self.assertNotIn("test-key", logs)
+        self.assertNotIn("patient-sensitive-question", logs)
 
     def test_malformed_provider_json_is_rejected(self) -> None:
         provider = ChatCompletionsProvider(

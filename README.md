@@ -83,6 +83,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
 The test suite uses fake model providers and an in-process HTTP server; it makes no external network requests.
+GitHub Actions runs this suite on Python 3.11 and 3.12 and builds the Docker image.
 
 ## Container deployment
 
@@ -91,7 +92,7 @@ Build and run the included container:
 ```sh
 docker build -t dermatology-education-agent .
 docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-  --pids-limit=64 --memory=256m --cpus=1 -p 8000:8000 \
+  --pids-limit=64 --memory=256m --cpus=1 -p 127.0.0.1:8000:8000 \
   -e DERMATOLOGY_AGENT_API_KEY \
   -e DERMATOLOGY_AGENT_SERVICE_API_KEY \
   dermatology-education-agent
